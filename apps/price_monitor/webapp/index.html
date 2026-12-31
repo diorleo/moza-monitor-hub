@@ -762,7 +762,7 @@ th.sort-asc .sort-arrow, th.sort-desc .sort-arrow { opacity: 1; color: var(--blu
           style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;resize:vertical;"></textarea>
         <small style="color:var(--text-muted);font-size:11px;">
           Required columns: <code>code</code>, <code>name</code>, <code>msrp</code>. Optional: <code>catalog</code>.
-          Existing product codes will be updated.
+          Existing product codes only; names, categories, status and historical observations are preserved. Quote comma-separated prices, e.g. <code>"$1,299.00"</code>.
         </small>
       </div>
       <div class="form-group full">
@@ -771,7 +771,7 @@ th.sort-asc .sort-arrow, th.sort-desc .sort-arrow { opacity: 1; color: var(--blu
     </div>
     <div class="form-actions">
       <button class="btn" onclick="closeModal('modal-import')">Cancel</button>
-      <button class="btn primary" onclick="importProducts()">⬆ Import</button>
+      <button class="btn primary" onclick="importProducts()">Preview / Import MSRP</button>
     </div>
   </div>
 </div>
@@ -1353,7 +1353,7 @@ async function renderPriceTable() {
     const channelF = document.getElementById('price-channel-filter').value;
     const catF     = document.getElementById('price-cat-filter').value;
 
-    const params = new URLSearchParams({ page: pricePage, page_size: PRICE_PAGE_SIZE });
+    const params = new URLSearchParams({ page: pricePage, page_size: PRICE_PAGE_SIZE, basis: "current" });
     if (search)   params.set('q', search);
     if (statusF)  params.set('status', statusF);
     if (channelF) params.set('channel', channelF);
@@ -2042,86 +2042,96 @@ function parseDelimited(text) {
     else if (ch === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
     else if (ch !== '\r') cell += ch;
   }
+  if (inQuotes) throw new Error('Unclosed quoted field');
   if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
   return rows.filter(r => r.some(c => String(c).trim() !== ''));
 }
 
-/** 把一行按表头映射成产品对象；表头名大小写/空格不敏感 */
-function rowToProduct(headers, cells) {
-  const get = (...names) => {
-    for (const n of names) {
-      const idx = headers.findIndex(h => h.replace(/[\s_()$]/g, '').toLowerCase() === n);
-      if (idx >= 0 && cells[idx] !== undefined) return String(cells[idx]).trim();
+/** Repair only unambiguous final-column USD thousands, then validate every row. */
+function validatedMSRPRows(text) {
+  const rows = parseDelimited(text.replace(/^\uFEFF/, ''));
+  if (rows.length < 2) throw new Error('A header and at least one product are required.');
+  const headers = rows[0].map(h => h.trim().toLowerCase());
+  if (new Set(headers).size !== headers.length || !['code','name','msrp'].every(k=>headers.includes(k))
+      || headers.some(k=>!['code','name','msrp','catalog'].includes(k))) {
+    throw new Error('Headers must be code,name,msrp (optional catalog).');
+  }
+  const validMoney = /^\$?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/;
+  const seen = new Set(), products=[];
+  let repaired=0;
+  for (let i=1;i<rows.length;i++) {
+    let r=rows[i];
+    if (r.length>headers.length && headers[headers.length-1]==='msrp') {
+      const grouped=r.slice(headers.length-1).join(',').trim();
+      if (grouped.includes(',') && validMoney.test(grouped)) {
+        r=[...r.slice(0,headers.length-1),grouped]; repaired++;
+      }
     }
-    return '';
-  };
-  const code  = get('code', 'modelcode', 'productcode', 'model', 'sku', '产品代码', '型号');
-  const name  = get('name', 'productname', '描述', '产品名称', '名称');
-  const cat   = get('catalog', 'category', '系列', '分类');
-  const msrpS = get('msrp', 'msrpusd', 'price', 'msrp价格', '建议零售价').replace(/[^0-9.\-]/g, '');
-  const msrp  = parseFloat(msrpS);
-  if (!code || !name || isNaN(msrp)) return null;
-  // 缺 catalog 时兜底为 Accessory（与产品目录现有分类词表一致，避免引入不可选的分类名）
-  return { code: code.toUpperCase(), name, catalog: cat || 'Accessory', msrp, status: 'Active' };
+    if (r.length!==headers.length) throw new Error('Incorrect column count on row '+(i+1));
+    const d=Object.fromEntries(headers.map((key,j)=>[key,r[j].trim()]));
+    const code=d.code.toUpperCase(), amount=Number(d.msrp.replace(/[$,]/g,''));
+    if (!code || !d.name || seen.has(code) || !validMoney.test(d.msrp) ||
+        !Number.isFinite(amount) || amount<=0 || amount>1000000) {
+      throw new Error('Invalid or duplicate SKU, name or MSRP on row '+(i+1));
+    }
+    seen.add(code); products.push({code,name:d.name,msrp:amount});
+  }
+  if (!products.length || products.length>1000) throw new Error('Import must contain 1–1000 products.');
+  return {products,repaired};
 }
 
 async function importProducts() {
   const pasteEl = document.getElementById('import-paste');
-  const fileEl  = document.getElementById('import-file');
+  const fileEl = document.getElementById('import-file');
   const summary = document.getElementById('import-summary');
-  let text = (pasteEl.value || '').trim();
-
-  if (!text && fileEl.files && fileEl.files[0]) {
-    text = await fileEl.files[0].text();
-  }
-  if (!text) { toast('Paste data or choose a CSV file first', 'error'); return; }
-
-  const rows = parseDelimited(text);
-  if (rows.length < 2) { toast('Need a header row plus at least one data row', 'error'); return; }
-
-  const headers = rows[0].map(h => String(h).trim());
-  const items = [];
-  let skipped = 0;
-  for (let i = 1; i < rows.length; i++) {
-    const p = rowToProduct(headers, rows[i]);
-    if (p) items.push(p); else skipped++;
-  }
-  if (!items.length) {
-    summary.innerHTML = '<span style="color:var(--red)">No valid rows. Header must include code / name / msrp.</span>';
-    return;
-  }
-
-  let ok = 0, fail = 0;
-  for (const p of items) {
-    if (API_BASE) {
-      const res = await apiFetch('/api/products', { method: 'POST', body: JSON.stringify(p) });
-      if (res && !res.error) {
-        // 已存在则改为更新
-        if (res.updated || res.id) ok++;
-        else ok++;
-      } else if (res && res.error && /exist|duplicate/i.test(res.error)) {
-        const all = await apiFetch('/api/products') || [];
-        const found = all.find(x => x.code === p.code);
-        if (found) {
-          const up = await apiFetch(`/api/products/${found.id}`, { method: 'PUT', body: JSON.stringify(p) });
-          if (up && !up.error) { ok++; } else fail++;
-        } else fail++;
-      } else fail++;
-    } else {
-      const idx = DB.products.findIndex(x => x.code === p.code);
-      if (idx >= 0) DB.products[idx] = { ...DB.products[idx], ...p };
-      else DB.products.push(p);
-      ok++;
+  summary.textContent = '';
+  try {
+    const text = (pasteEl.value || '').trim() || (fileEl.files?.[0] ? await fileEl.files[0].text() : '');
+    if (!text || new TextEncoder().encode(text).length > 48*1024) throw new Error('Choose a nonempty CSV/TSV file of at most 48 KB.');
+    const {products,repaired}=validatedMSRPRows(text);
+    const catalog = API_BASE ? await apiFetch('/api/products') : DB.products;
+    if (!Array.isArray(catalog)) throw new Error('Cannot load the actual product directory.');
+    const index=new Map();
+    for (const p of catalog) {
+      const code=String(p.code).trim().toUpperCase();
+      if(index.has(code)) throw new Error('Ambiguous existing product code.');
+      index.set(code,p);
     }
+    const unknown=products.filter(p=>!index.has(p.code));
+    if (unknown.length) throw new Error(unknown.length+' unknown SKU(s); no products changed. Check codes first.');
+    const changes=products.filter(p=>Number(index.get(p.code).msrp)!==p.msrp);
+    const normalized=['code,name,msrp',...products.map(p=>[p.code,p.name,p.msrp.toFixed(2)].map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(','))].join('\n');
+    const report=products.length+' matched · '+changes.length+' changed · '+(products.length-changes.length)+' unchanged · '+repaired+' corrected thousands-format rows';
+    summary.textContent=report;
+    if (!changes.length) { toast('All MSRP values already match', 'success'); return; }
+    if (API_BASE && location.pathname.startsWith('/price/')) {
+      // Render Free must restore from its private checkpoint. Do not offer a
+      // transient POST that would silently lose catalog changes on restart.
+      const note=document.createElement('p');
+      note.textContent='Preview only in managed mode. Save the normalized CSV to the repository Secret PRICE_MSRP_IMPORT_CSV, then run Private MSRP import (preview → apply). No prices have been changed yet.';
+      summary.appendChild(note);
+      const copy=document.createElement('button');copy.className='btn';copy.textContent='Copy validated CSV';
+      copy.onclick=async()=>{try{await navigator.clipboard.writeText(normalized);toast('CSV copied','success');}catch{toast('Clipboard unavailable; use the original CSV file','error');}};
+      summary.appendChild(copy);
+      const links=[['GitHub private Secret','https://github.com/diorleo/moza-monitor-hub/settings/secrets/actions'],['Private MSRP import','https://github.com/diorleo/moza-monitor-hub/actions/workflows/managed-msrp.yml']];
+      for (const [label,url] of links) { const link=document.createElement('a');link.className='btn';link.href=url;link.target='_blank';link.rel='noopener noreferrer';link.textContent=label;summary.appendChild(link); }
+      return;
+    }
+    if (!confirm(report+'. Update only current MSRP values?')) return;
+    if (API_BASE) {
+      const result=await apiFetch('/api/products/msrp-import',{method:'POST',body:JSON.stringify({csv:normalized})});
+      if(!result) throw new Error('Import was rejected; no confirmed update.');
+      summary.textContent='Imported '+result.updated+' MSRP changes; '+result.unchanged+' unchanged.';
+    } else {
+      for(const p of changes) index.get(p.code).msrp=p.msrp;
+      saveStore();
+      summary.textContent='Imported '+changes.length+' local MSRP changes.';
+    }
+    await refreshAllViews(); toast('MSRP import complete','success');
+  } catch (error) {
+    summary.textContent=error.message+' No confirmed import.';
+    toast('MSRP import not completed','error');
   }
-  if (!API_BASE) saveStore();
-
-  summary.innerHTML = `<span style="color:var(--green)">✅ Imported/updated ${ok} product(s)</span>`
-    + (skipped ? ` &nbsp;<span style="color:var(--yellow)">${skipped} row(s) skipped (missing fields)</span>` : '')
-    + (fail ? ` &nbsp;<span style="color:var(--red)">${fail} failed</span>` : '');
-  toast(`✅ Import done — ${ok} product(s)`, 'success');
-
-  await refreshAllViews();
 }
 
 // =====================================================

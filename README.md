@@ -68,3 +68,26 @@ and the hard limit is 128 per checkpoint. Inspect any failed workflow promptly
 because Free service restarts may discard not-yet-checkpointed observations.
 Existing independent backups remain separate. Monthly public prices retain
 unverified/conflicting values rather than invent observations.
+
+### Private MSRP updates
+
+In the price monitor, Import Products now previews existing SKU MSRP changes
+and validates USD thousands separators, without overwriting product names,
+categories, status, historical observations or tasks. In managed mode the
+preview deliberately does not perform an ephemeral database write.
+
+For a future persistent import, copy the validated CSV from the preview into
+the encrypted repository Actions secret `PRICE_MSRP_IMPORT_CSV` (never an
+Actions variable or a commit). Run **Private MSRP import**, first with
+`preview`, and then `apply` when the counts are correct. The workflow shares
+the collection concurrency group, updates only existing SKU MSRP fields in
+the private Render checkpoint, validates the archive and checks the restored
+catalog/history after deploy. Unknown or duplicate SKUs abort the entire
+import. No new Render service or runner is required.
+
+The monitoring table, dashboard and CSV export evaluate the last observed
+listing price against the current catalog MSRP. The original capture and
+history remain unchanged; `/price/api/prices?basis=observed` (default) is the
+immutable snapshot used by backup and collection, while the UI requests
+`basis=current`. No observation is claimed to be newly collected merely
+because the MSRP changed.

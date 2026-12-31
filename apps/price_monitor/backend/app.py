@@ -37,6 +37,12 @@ if __package__:
     from .crawl_engine import run_crawl
 else:
     from crawl_engine import run_crawl
+if __package__:
+    from .current_prices import prepare_current_prices
+    from .msrp_import import parse_msrp, compare
+else:
+    from current_prices import prepare_current_prices
+    from msrp_import import parse_msrp, compare
 
 # ── 日志 ────────────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -210,18 +216,19 @@ def operational_status():
 @app.route('/api/dashboard', methods=['GET'])
 def api_dashboard():
     conn = get_conn()
+    prepare_current_prices(conn)
     c = conn.cursor()
 
     total_products = c.execute("SELECT COUNT(*) FROM products WHERE status='Active'").fetchone()[0]
     total_channels = c.execute("SELECT COUNT(*) FROM channels WHERE status='Active'").fetchone()[0]
 
     anomalies = c.execute(
-        "SELECT COUNT(*) FROM price_snapshots WHERE data_source != 'unverified' AND status NOT IN ('Normal', 'Missing')"
+        "SELECT COUNT(*) FROM current_price_snapshots WHERE data_source != 'unverified' AND status NOT IN ('Normal', 'Missing')"
     ).fetchone()[0]
 
     # ── 完整状态分布（供前端环形图使用，避免前端硬编码为 0）──
     status_rows = c.execute(
-        "SELECT status, COUNT(*) AS cnt FROM price_snapshots WHERE data_source != 'unverified' GROUP BY status"
+        "SELECT status, COUNT(*) AS cnt FROM current_price_snapshots WHERE data_source != 'unverified' GROUP BY status"
     ).fetchall()
     status_counts = {"Normal": 0, "Low": 0, "High": 0,
                      "Critical": 0, "Missing": 0, "Unauthorized": 0}
@@ -235,7 +242,7 @@ def api_dashboard():
     # ── 最近一次爬取时间：优先取价格快照的 MAX(crawl_time)，
     #    这样即使清空任务日志，也不会丢失「Last Crawl」指示 ──
     last_crawl = c.execute(
-        "SELECT MAX(crawl_time) AS t FROM price_snapshots WHERE data_source != 'unverified'"
+        "SELECT MAX(crawl_time) AS t FROM current_price_snapshots WHERE data_source != 'unverified'"
     ).fetchone()['t']
 
     last_log = c.execute(
@@ -246,7 +253,7 @@ def api_dashboard():
     # 各渠道异常数统计
     channel_anomalies = c.execute("""
         SELECT channel, COUNT(*) as cnt
-        FROM price_snapshots
+        FROM current_price_snapshots
         WHERE data_source != 'unverified' AND status NOT IN ('Normal', 'Missing')
         GROUP BY channel
         ORDER BY cnt DESC
@@ -256,13 +263,13 @@ def api_dashboard():
     recent_anomalies = c.execute("""
         SELECT channel, product_code, product_name, msrp, listing_price,
                price_diff, diff_pct, status, product_url, crawl_time
-        FROM price_snapshots
+        FROM current_price_snapshots
         WHERE data_source != 'unverified' AND status NOT IN ('Normal', 'Missing')
         ORDER BY ABS(diff_pct) DESC
         LIMIT 10
     """).fetchall()
 
-    unverified = c.execute("SELECT COUNT(*) FROM price_snapshots WHERE data_source='unverified'").fetchone()[0]
+    unverified = c.execute("SELECT COUNT(*) FROM current_price_snapshots WHERE data_source='unverified'").fetchone()[0]
     last_task = c.execute("SELECT status, end_time FROM task_logs ORDER BY id DESC LIMIT 1").fetchone()
     conn.close()
 
@@ -326,6 +333,13 @@ def api_prices():
         order_sql = "ABS(COALESCE(ps.diff_pct,0)) DESC, ps.crawl_time DESC"
 
     conn = get_conn()
+    basis = request.args.get("basis", "observed")
+    if basis not in {"observed", "current"}:
+        conn.close()
+        return jsonify(error="Unknown price basis"), 400
+    table = "current_price_snapshots" if basis == "current" else "price_snapshots"
+    if basis == "current":
+        prepare_current_prices(conn)
     c = conn.cursor()
 
     where = ["ps.data_source != 'unverified'"]
@@ -346,14 +360,14 @@ def api_prices():
     where_clause = ("WHERE " + " AND ".join(where)) if where else ""
 
     total = c.execute(
-        f"SELECT COUNT(*) FROM price_snapshots ps LEFT JOIN products p ON ps.product_code=p.code {where_clause}",
+        f"SELECT COUNT(*) FROM {table} ps LEFT JOIN products p ON ps.product_code=p.code {where_clause}",
         params
     ).fetchone()[0]
 
     offset = (page - 1) * page_size
     rows = c.execute(
         f"""SELECT ps.*, p.catalog
-            FROM price_snapshots ps
+            FROM {table} ps
             LEFT JOIN products p ON ps.product_code=p.code
             {where_clause}
             ORDER BY {order_sql}
@@ -363,6 +377,7 @@ def api_prices():
 
     conn.close()
     return jsonify({
+        "basis": basis,
         "total": total,
         "page": page,
         "page_size": page_size,
@@ -451,6 +466,28 @@ def api_product_create():
         return jsonify(dict(row)), 201
     except Exception as e:
         return jsonify({"error": str(e)}), 400
+    finally:
+        conn.close()
+
+
+@app.post('/api/products/msrp-import')
+def api_msrp_import():
+    """Atomic existing-SKU updates only. Managed Hub persists via private workflow."""
+    if os.environ.get("HUB_MODE") in {"standby", "managed"}:
+        return jsonify(error="Use the private managed MSRP workflow"), 403
+    conn = get_conn()
+    try:
+        proposed, repaired = parse_msrp(json_object().get("csv"))
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            products = [dict(r) for r in conn.execute("SELECT * FROM products")]
+            changes = compare(products, proposed)
+            conn.executemany("UPDATE products SET msrp=?,updated_at=datetime('now') WHERE code=?",
+                             [(v,k) for k,v in changes.items()])
+        return jsonify(matched=len(proposed), updated=len(changes),
+                       unchanged=len(proposed)-len(changes), repaired=repaired)
+    except (ValueError, csv.Error):
+        return jsonify(error="Import rejected: invalid rows, duplicate or unknown SKU"), 400
     finally:
         conn.close()
 
@@ -704,12 +741,13 @@ def api_export():
     clause = ("WHERE " + " AND ".join(where)) if where else ""
 
     conn = get_conn()
+    prepare_current_prices(conn)
     # catalog 字段通过 LEFT JOIN products 带出
     rows = conn.execute(
         f"""SELECT ps.channel, ps.product_code, ps.product_name, ps.msrp,
                    ps.listing_price, ps.price_diff, ps.diff_pct, ps.status,
                    ps.product_url, ps.crawl_time, p.catalog
-            FROM price_snapshots ps
+            FROM current_price_snapshots ps
             LEFT JOIN products p ON ps.product_code = p.code
             {clause}
             ORDER BY ps.channel, ps.product_code""",
