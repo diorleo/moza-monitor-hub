@@ -1,0 +1,22 @@
+name: Unified offline tests
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        directory: [".", "apps/price_monitor", "apps/competitor_monitor", "apps/sentiment_monitor"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Run offline tests
+        working-directory: ${{ matrix.directory }}
+        run: python -m unittest discover -s tests -v

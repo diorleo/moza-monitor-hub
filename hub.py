@@ -1,0 +1,119 @@
+"""Integrated three-module WSGI service. Separate DBs, independent URL namespaces."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from flask import Flask, jsonify, render_template, redirect
+from werkzeug.middleware.dispatcher import DispatcherMiddleware
+
+BASE = Path(__file__).resolve().parent
+MODE = os.environ.get("HUB_MODE", "standby")
+if MODE not in {"standby", "active"}:
+    raise RuntimeError("HUB_MODE must be standby or active")
+DATA_DIR = Path(os.environ.get("HUB_DATA_DIR") or BASE / "runtime-data")
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+os.environ.setdefault("PRICE_MONITOR_DB_PATH", str(DATA_DIR / "price.db"))
+os.environ.setdefault("SENTIMENT_DB_PATH", str(DATA_DIR / "sentiment.db"))
+
+# Parallel rollout is read-only: old services are still the primary collectors.
+# Explicit active cutover enables both schedulers and the original guarded
+# mutation endpoints. Require separate write credentials for the public service.
+if MODE == "standby":
+    os.environ["PRICE_MONITOR_SKIP_SCHEDULER"] = "1"
+    os.environ["SENTIMENT_SKIP_AUTOSEED"] = "1"
+else:
+    if not all(os.environ.get(k) for k in ("PRICE_MONITOR_WRITE_TOKEN", "SENTIMENT_INGEST_TOKEN")):
+        raise RuntimeError("Active mode requires both separately managed write credentials")
+    os.environ.pop("PRICE_MONITOR_SKIP_SCHEDULER", None)
+    os.environ.pop("SENTIMENT_SKIP_AUTOSEED", None)
+
+if os.environ.get("HUB_REQUIRE_CHECKPOINTS") == "1":
+    for name in ("PRICE_MONITOR_CHECKPOINT", "SENTIMENT_CHECKPOINT"):
+        if not all(os.environ.get(name + suffix) for suffix in ("_PARTS", "_SHA256", "_001")):
+            raise RuntimeError("A required private restoration checkpoint is missing")
+
+from apps.price_monitor.backend.app import app as price_app
+from apps.competitor_monitor.wsgi import app as competitor_app
+from apps.sentiment_monitor import app as sentiment_module
+
+sentiment_app = sentiment_module.app
+if MODE == "standby":
+    # SKIP_AUTOSEED stops the crawler *and* initial restore in the original
+    # module. Restore only, with no scheduler or public-source calls.
+    sentiment_module._rehydrate_from_ledger()
+
+app = Flask(__name__, template_folder=str(BASE / "templates"))
+MODULES = {"price": price_app, "competitor": competitor_app, "sentiment": sentiment_app}
+
+
+def local_json(service, path):
+    try:
+        with MODULES[service].test_client() as client:
+            response = client.get(path)
+        data = response.get_json(silent=True)
+        if response.status_code == 200 and isinstance(data, dict):
+            return data
+    except Exception:
+        app.logger.exception("Module %s status unavailable", service)
+    return {"status": "unavailable"}
+
+
+@app.get("/")
+def index():
+    return render_template("index.html", mode=MODE)
+
+
+@app.get("/healthz")
+def health():
+    results = {key: local_json(key, "/healthz") for key in MODULES}
+    ready = all(value.get("status") == "ok" for value in results.values())
+    return jsonify(status="ok" if ready else "degraded", mode=MODE,
+                   commit=os.environ.get("RENDER_GIT_COMMIT", "")[:12],
+                   modules={key: value.get("status", "unavailable") for key, value in results.items()}), 200 if ready else 503
+
+
+@app.get("/api/hub/status")
+def hub_status():
+    return jsonify(mode=MODE, commit=os.environ.get("RENDER_GIT_COMMIT", "")[:12],
+                   price=local_json("price", "/api/operational-status"),
+                   competitor=local_json("competitor", "/api/operational-status"),
+                   sentiment=local_json("sentiment", "/api/operational-status"))
+
+
+@app.get("/price")
+@app.get("/competitor")
+@app.get("/sentiment")
+def normalize_mount():
+    # DispatcherMiddleware normally sees mounted slash paths; this fallback
+    # is useful if a WSGI client requests the unmounted root.
+    from flask import request
+    return redirect(request.path + "/", code=308)
+
+
+class StandbyGuard:
+    """No public mutation on an isolated checkpoint during parallel migration."""
+    def __init__(self, wsgi):
+        self.wsgi = wsgi
+
+    def __call__(self, env, start):
+        if MODE == "standby" and env["REQUEST_METHOD"] not in {"GET", "HEAD", "OPTIONS"}:
+            body = b'{"error":"Migration validation mode: use the original service for updates until cutover."}'
+            start("503 Service Unavailable", [("Content-Type", "application/json"), ("Content-Length", str(len(body)))])
+            return [body]
+        return self.wsgi(env, start)
+
+
+class MountSlash:
+    """Ensure /price, /competitor, /sentiment redirects preserve relative URLs."""
+    def __init__(self, wsgi):
+        self.wsgi = wsgi
+
+    def __call__(self, env, start):
+        path = env.get("PATH_INFO")
+        if path in {"/price", "/competitor", "/sentiment"}:
+            start("308 Permanent Redirect", [("Location", path + "/"), ("Content-Length", "0")])
+            return [b""]
+        return self.wsgi(env, start)
+
+
+application = MountSlash(StandbyGuard(DispatcherMiddleware(app, {"/" + k: v for k, v in MODULES.items()})))

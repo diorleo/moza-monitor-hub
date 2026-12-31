@@ -1,0 +1,17 @@
+{
+  "CompetitorMonitor": {
+    "repository": "https://github.com/diorleo/CompetitorMonitor",
+    "commit": "ec6e81fdde4ff6f61ca33539673565c2f715ecee",
+    "tree": "4a7a5b7d029528afe22f050ccd5bb3e06915f472"
+  },
+  "SentimentMonitor": {
+    "repository": "https://github.com/diorleo/SentimentMonitor",
+    "commit": "285c1177208b1a7d7af819f26d0b78559375f149",
+    "tree": "531608e7e567a37819c3440177d89a5604cbc173"
+  },
+  "price-monitor": {
+    "repository": "https://github.com/diorleo/price-monitor",
+    "commit": "088dbb787629933dfb78943e23284f72d74ce93b",
+    "tree": "bc64ec8777cb411aeb13aa553dc08973a62cae2e"
+  }
+}

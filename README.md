@@ -23,7 +23,9 @@ chooses checkpoint-only restoration; all non-read requests are rejected. Legacy
 services remain authoritative during parallel migration. `HUB_REQUIRE_CHECKPOINTS=1`
 requires private, checksummed price ZIP and sentiment gzip checkpoints supplied
 through the original service-compatible numbered env vars. Never publish credentials
-or private checkpoint contents in Git.
+or private checkpoint contents in Git. The unified repository excludes the
+sentiment history ledger; production reports are restored from the private
+checkpoint, not from a tracked data file.
 
 Only after the owner approves cutover, configure separate write credentials
 (`PRICE_MONITOR_WRITE_TOKEN`, `SENTIMENT_INGEST_TOKEN`) and `HUB_MODE=active`.

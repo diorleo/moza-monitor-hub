@@ -1,0 +1,18 @@
+# Ignore files
+*.pyc
+__pycache__/
+*.log
+clean_html.py
+node_modules/
+.DS_Store
+*.swp
+*.swo
+
+# WorkBuddy internal files
+.workbuddy/
+
+# Excel data file
+competitorMonitor.xlsx
+
+# Scraper debug output
+data/scrape_debug/

@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MOZA | 市场监控中心</title>
+<style>
+:root{color-scheme:dark;--bg:#0e141b;--panel:#15212b;--border:#2a3a46;--text:#f3f6f7;--muted:#aab8c4;--accent:#6ad4bc;--warn:#f3c276}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
+a{color:inherit}header{border-bottom:1px solid var(--border);background:#111c24}header .inner{max-width:1140px;margin:auto;min-height:68px;padding:12px 24px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.brand{font-size:18px;font-weight:750;letter-spacing:.035em}.brand span{color:var(--accent);font-size:12px;letter-spacing:.12em;margin-left:12px}
+main{max-width:1140px;margin:0 auto;padding:48px 24px 32px}h1{margin:0;font-size:clamp(28px,4vw,42px);letter-spacing:-.03em;line-height:1.2}h2{font-size:19px;margin:0 0 8px}
+p{color:var(--muted);margin:8px 0 0} .notice{margin:24px 0 28px;border:1px solid #6c542e;background:#211e1b;border-radius:8px;padding:12px 16px;color:var(--warn)}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.module{border:1px solid var(--border);background:var(--panel);border-radius:12px;padding:22px;display:flex;flex-direction:column;min-height:268px}
+.label{font-size:13px;color:var(--muted)}.number{font-size:34px;letter-spacing:-.035em;font-weight:700;font-variant-numeric:tabular-nums;margin:10px 0 0;white-space:nowrap}.detail{font-size:13px;color:var(--muted);min-height:55px}
+.module a{display:flex;align-items:center;justify-content:space-between;margin-top:auto;padding:12px 14px;border:1px solid #436057;border-radius:6px;font-weight:650;text-decoration:none;color:#d0f6ed;transition:background .15s}.module a:hover,.module a:focus-visible{background:#233d39;border-color:var(--accent)}
+.status{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}.dot{width:8px;height:8px;border-radius:50%;background:var(--accent)}.dot.warn{background:var(--warn)}.small{font-size:12px;color:var(--muted);margin-top:24px}button{background:transparent;color:var(--text);border:1px solid var(--border);font:inherit;padding:7px 12px;border-radius:6px;cursor:pointer}button:hover{border-color:var(--accent)}a:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+@media(max-width:800px){.grid{grid-template-columns:1fr}main{padding-top:28px}.module{min-height:220px}.brand span{display:none}}
+</style>
+</head>
+<body>
+<header><div class="inner"><div class="brand">MOZA <span>MARKET INTELLIGENCE</span></div><div><button id="refresh" type="button">刷新状态</button></div></div></header>
+<main>
+<h1>市场监控中心</h1><p>统一查看美国销售渠道价格、竞品市场和品牌舆情。</p>
+{% if mode == 'standby' %}<div class="notice" role="status">迁移验收模式：新站使用已验证的数据恢复包，只读显示。更新与采集仍由原服务负责，避免产生两套相互冲突的记录。</div>{% endif %}
+<div class="grid">
+<section class="module"><h2>价格监控</h2><span class="label">最新已验证报价 / 监控组合</span><div class="number" id="price-count">—</div><p class="detail" id="price-detail">正在读取价格状态…</p><a href="/price/">进入价格监控 <span aria-hidden="true">→</span></a></section>
+<section class="module"><h2>竞品监控</h2><span class="label">已核验产品 / 全部产品</span><div class="number" id="competitor-count">—</div><p class="detail" id="competitor-detail">正在读取竞品状态…</p><a href="/competitor/">进入竞品监控 <span aria-hidden="true">→</span></a></section>
+<section class="module"><h2>舆情监控</h2><span class="label">已观测品牌 / 监控品牌</span><div class="number" id="sentiment-count">—</div><p class="detail" id="sentiment-detail">正在读取舆情状态…</p><a href="/sentiment/">进入舆情监控 <span aria-hidden="true">→</span></a></section>
+</div>
+<p class="small" id="summary" role="status" aria-live="polite">正在核验模块状态…</p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const count=(x,y)=>Number.isInteger(x)&&Number.isInteger(y)?x+' / '+y:'—';
+const valid=x=>Number.isInteger(x)?String(x):'未知';
+async function loadStatus(){
+  $('refresh').disabled=true;
+  try{
+    const response=await fetch('/api/hub/status',{cache:'no-store'});
+    if(!response.ok)throw new Error('HTTP '+response.status);
+    const s=await response.json(), p=s.price, c=s.competitor, t=s.sentiment;
+    $('price-count').textContent=count(p.verified_listings,p.expected_listings);
+    $('price-detail').textContent='真实历史报价 '+valid(p.history_verified_rows)+' 条 · 未验证 '+valid(p.missing_listings)+' 组';
+    $('competitor-count').textContent=count(c.verified_products,c.expected_products);
+    $('competitor-detail').textContent='未核验 '+valid(c.unverified_products)+' 款 · 冲突 '+valid(c.conflicts);
+    $('sentiment-count').textContent=count(t.observed_brands,t.configured_brands);
+    $('sentiment-detail').textContent='已核实事件 '+valid(t.itemized_updates)+' 条 · 报告周 '+(t.expected_week_start||'未知');
+    const missing=[p,c,t].filter(x=>x.status==='unavailable').length;
+    $('summary').textContent=missing?missing+' 个模块状态暂不可用；不以零值代替未知数据。':'三个模块状态已读取 · '+(s.mode==='standby'?'迁移验收 · 原始数据独立保留':'统一运行')+' · '+new Date().toLocaleTimeString('zh-CN');
+  }catch(error){$('summary').textContent='状态暂不可用，请稍后手动刷新；原有数据不受影响。'}
+  finally{$('refresh').disabled=false}
+}
+$('refresh').addEventListener('click',loadStatus);
+loadStatus();
+</script></body></html>

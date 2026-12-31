@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+*.db
+*.db-*
+*.sqlite*
+.env
+.env.*
+.venv/
+venv/
+runtime-data/
+private-data/
+*.zip
+*.log
