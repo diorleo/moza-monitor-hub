@@ -27,7 +27,11 @@ or private checkpoint contents in Git. The unified repository excludes the
 sentiment history ledger; production reports are restored from the private
 checkpoint, not from a tracked data file.
 
-Only after the owner approves cutover, configure separate write credentials
+For controlled collection, set `HUB_MODE=managed` and both separately managed write credentials.
+This mode disables internal schedulers and allows only authenticated price-crawl
+and sentiment-refresh requests; catalog and history mutation endpoints are locked.
+A successful collection must be checkpointed before redeployment or retirement of the source.
+For an internally scheduled deployment only after evaluating durability, configure separate write credentials
 (`PRICE_MONITOR_WRITE_TOKEN`, `SENTIMENT_INGEST_TOKEN`) and `HUB_MODE=active`.
 Carry forward newly verified histories, test rollback and update the existing
 automated backup URLs before retiring any old service. Free instances have
