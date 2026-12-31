@@ -43,3 +43,28 @@ private backups and do not keep them awake artificially.
 Run `python -m unittest discover -s tests -v` for hub tests and each original
 test suite from its own application directory. In local tests inject fixture
 checkpoints and isolated DB paths; never hit or modify the production services.
+
+### Free external collection (managed mode)
+
+The unified Render service remains on Free. GitHub Actions provides the daily
+price/sentiment schedule at 21:17 China time and a monthly public competitor
+price check at 10:17 China time on the first day. GitHub schedule execution can
+be delayed; these are target times, not availability guarantees.
+
+Set a workspace-scoped, least-privilege Render API key as the repository Actions
+secret `RENDER_API_KEY` (never in source, issues, logs or public variables).
+Run the daily workflow with **preflight** first; it is read-only. After it
+succeeds, set the Actions repository variable `HUB_SCHEDULE_ENABLED` to
+`true` to enable both scheduled workflows. Remove that variable to stop the
+schedules without removing any data. The workflows use standard GitHub-hosted
+runners only. Never publish private historical checkpoints as artifacts.
+
+Daily runs preserve the exact price history and original sentiment provenance,
+avoid duplicate completed daily tasks, validate a candidate on a temporary
+database, save only private Render environment variables, and verify after a
+restart. A failed or uncertain mutation stops rather than blindly replaying.
+This uses bounded private checkpoint capacity; warnings begin at 110 chunks
+and the hard limit is 128 per checkpoint. Inspect any failed workflow promptly
+because Free service restarts may discard not-yet-checkpointed observations.
+Existing independent backups remain separate. Monthly public prices retain
+unverified/conflicting values rather than invent observations.

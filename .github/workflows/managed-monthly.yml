@@ -1,0 +1,64 @@
+name: Monthly public competitor prices
+on:
+  schedule:
+    - cron: '17 2 1 * *' # first day of each month, 10:17 China time
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Read-only preflight or public collection and publication
+        type: choice
+        options: [preflight, collect]
+        default: preflight
+permissions:
+  contents: read
+concurrency:
+  group: hub-collections-${{ github.repository }}
+  cancel-in-progress: false
+jobs:
+  collect:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.HUB_SCHEDULE_ENABLED == 'true')
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Protect private data before any publication
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+        run: python -m scripts.managed_collection --mode preflight
+      - name: Collect only public verified competitor prices
+        if: github.event_name == 'schedule' || inputs.mode == 'collect'
+        working-directory: apps/competitor_monitor
+        run: python scripts/update_prices.py --public-only --sequential --timeout 25
+      - name: Guard catalog changes
+        if: github.event_name == 'schedule' || inputs.mode == 'collect'
+        run: |
+          node --check apps/competitor_monitor/data/prices.js
+          python -m scripts.verify_monthly
+      - name: Recheck private history before automatic deployment
+        if: github.event_name == 'schedule' || inputs.mode == 'collect'
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+        run: python -m scripts.managed_collection --mode preflight
+      - name: Publish only the verified public snapshot
+        if: github.event_name == 'schedule' || inputs.mode == 'collect'
+        run: |
+          path=apps/competitor_monitor/data/prices.js
+          if ! git diff --quiet -- "$path"; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -- "$path"
+            git commit -m "Update verified public competitor prices"
+            git push origin HEAD:main
+          fi
+          python -m scripts.verify_monthly --online
+      - name: Validate private history after deployment
+        if: github.event_name == 'schedule' || inputs.mode == 'collect'
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+        run: python -m scripts.managed_collection --mode preflight
