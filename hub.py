@@ -27,10 +27,13 @@ else:
     os.environ.pop("PRICE_MONITOR_SKIP_SCHEDULER", None)
     os.environ.pop("SENTIMENT_SKIP_AUTOSEED", None)
 
-if os.environ.get("HUB_REQUIRE_CHECKPOINTS") == "1":
-    for name in ("PRICE_MONITOR_CHECKPOINT", "SENTIMENT_CHECKPOINT"):
-        if not all(os.environ.get(name + suffix) for suffix in ("_PARTS", "_SHA256", "_001")):
-            raise RuntimeError("A required private restoration checkpoint is missing")
+CHECKPOINTS_CONFIGURED = all(
+    os.environ.get(name + suffix)
+    for name in ("PRICE_MONITOR_CHECKPOINT", "SENTIMENT_CHECKPOINT")
+    for suffix in ("_PARTS", "_SHA256", "_001")
+)
+if os.environ.get("HUB_REQUIRE_CHECKPOINTS") == "1" and not CHECKPOINTS_CONFIGURED:
+    raise RuntimeError("A required private restoration checkpoint is missing")
 
 from apps.price_monitor.backend.app import app as price_app
 from apps.competitor_monitor.wsgi import app as competitor_app
@@ -60,7 +63,7 @@ def local_json(service, path):
 
 @app.get("/")
 def index():
-    return render_template("index.html", mode=MODE)
+    return render_template("index.html", mode=MODE, checkpoints_configured=CHECKPOINTS_CONFIGURED)
 
 
 @app.get("/healthz")
@@ -74,7 +77,8 @@ def health():
 
 @app.get("/api/hub/status")
 def hub_status():
-    return jsonify(mode=MODE, commit=os.environ.get("RENDER_GIT_COMMIT", "")[:12],
+    return jsonify(mode=MODE, history_checkpoint_configured=CHECKPOINTS_CONFIGURED,
+                   commit=os.environ.get("RENDER_GIT_COMMIT", "")[:12],
                    price=local_json("price", "/api/operational-status"),
                    competitor=local_json("competitor", "/api/operational-status"),
                    sentiment=local_json("sentiment", "/api/operational-status"))

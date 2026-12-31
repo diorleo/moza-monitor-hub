@@ -21,7 +21,7 @@ p{color:var(--muted);margin:8px 0 0} .notice{margin:24px 0 28px;border:1px solid
 <header><div class="inner"><div class="brand">MOZA <span>MARKET INTELLIGENCE</span></div><div><button id="refresh" type="button">刷新状态</button></div></div></header>
 <main>
 <h1>市场监控中心</h1><p>统一查看美国销售渠道价格、竞品市场和品牌舆情。</p>
-{% if mode == 'standby' %}<div class="notice" role="status">迁移验收模式：新站使用已验证的数据恢复包，只读显示。更新与采集仍由原服务负责，避免产生两套相互冲突的记录。</div>{% endif %}
+{% if mode == 'standby' %}<div class="notice" role="status">{% if checkpoints_configured %}迁移验收模式：新站使用已验证的数据恢复包，只读显示。更新与采集仍由原服务负责，避免产生两套相互冲突的记录。{% else %}代码部署验收模式：价格和舆情历史数据尚未迁移，本站的空白或初始数据不代表原有业务记录。原服务仍负责更新与采集。{% endif %}</div>{% endif %}
 <div class="grid">
 <section class="module"><h2>价格监控</h2><span class="label">最新已验证报价 / 监控组合</span><div class="number" id="price-count">—</div><p class="detail" id="price-detail">正在读取价格状态…</p><a href="/price/">进入价格监控 <span aria-hidden="true">→</span></a></section>
 <section class="module"><h2>竞品监控</h2><span class="label">已核验产品 / 全部产品</span><div class="number" id="competitor-count">—</div><p class="detail" id="competitor-detail">正在读取竞品状态…</p><a href="/competitor/">进入竞品监控 <span aria-hidden="true">→</span></a></section>
@@ -39,14 +39,15 @@ async function loadStatus(){
     const response=await fetch('/api/hub/status',{cache:'no-store'});
     if(!response.ok)throw new Error('HTTP '+response.status);
     const s=await response.json(), p=s.price, c=s.competitor, t=s.sentiment;
-    $('price-count').textContent=count(p.verified_listings,p.expected_listings);
-    $('price-detail').textContent='真实历史报价 '+valid(p.history_verified_rows)+' 条 · 未验证 '+valid(p.missing_listings)+' 组';
+    const pending=s.mode==='standby'&&!s.history_checkpoint_configured;
+    $('price-count').textContent=pending?'待迁移':count(p.verified_listings,p.expected_listings);
+    $('price-detail').textContent=pending?'未迁移原有价格历史':'真实历史报价 '+valid(p.history_verified_rows)+' 条 · 未验证 '+valid(p.missing_listings)+' 组';
     $('competitor-count').textContent=count(c.verified_products,c.expected_products);
     $('competitor-detail').textContent='未核验 '+valid(c.unverified_products)+' 款 · 冲突 '+valid(c.conflicts);
-    $('sentiment-count').textContent=count(t.observed_brands,t.configured_brands);
-    $('sentiment-detail').textContent='已核实事件 '+valid(t.itemized_updates)+' 条 · 报告周 '+(t.expected_week_start||'未知');
+    $('sentiment-count').textContent=pending?'待迁移':count(t.observed_brands,t.configured_brands);
+    $('sentiment-detail').textContent=pending?'未迁移原有舆情报告':'已核实事件 '+valid(t.itemized_updates)+' 条 · 报告周 '+(t.expected_week_start||'未知');
     const missing=[p,c,t].filter(x=>x.status==='unavailable').length;
-    $('summary').textContent=missing?missing+' 个模块状态暂不可用；不以零值代替未知数据。':'三个模块状态已读取 · '+(s.mode==='standby'?'迁移验收 · 原始数据独立保留':'统一运行')+' · '+new Date().toLocaleTimeString('zh-CN');
+    $('summary').textContent=missing?missing+' 个模块状态暂不可用；不以零值代替未知数据。':'三个模块状态已读取 · '+(pending?'等待历史迁移':s.mode==='standby'?'迁移验收 · 原始数据独立保留':'统一运行')+' · '+new Date().toLocaleTimeString('zh-CN');
   }catch(error){$('summary').textContent='状态暂不可用，请稍后手动刷新；原有数据不受影响。'}
   finally{$('refresh').disabled=false}
 }

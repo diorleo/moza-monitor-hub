@@ -24,6 +24,8 @@ class HubIntegration(unittest.TestCase):
             "price":"ok","competitor":"ok","sentiment":"ok"})
         s=self.client.get("/api/hub/status").json
         self.assertEqual(s["mode"],"standby")
+        self.assertFalse(s["history_checkpoint_configured"])
+        self.assertIn("历史数据尚未迁移",self.client.get("/").get_data(as_text=True))
         self.assertIn("expected_listings",s["price"])
         self.assertEqual(s["competitor"]["expected_products"],148)
         self.assertEqual(s["sentiment"]["configured_brands"],15)
